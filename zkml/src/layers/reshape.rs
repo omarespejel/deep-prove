@@ -349,6 +349,14 @@ mod tests {
     }
 
     #[test]
+    fn reshape_context_does_not_require_a_proof() {
+        let ctx = LayerCtx::<ark_bn254::Fr>::Reshape(ReshapeCtx(Reshape::new_fixed(vec![
+            vec![2, 3].into(),
+        ])));
+        assert!(!ctx.has_proof());
+    }
+
+    #[test]
     fn test_reshape_subspace_range_inclusive() {
         let input = Tensor::<Element>::new(
             vec![2, 6, 2].into(),
