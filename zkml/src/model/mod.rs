@@ -1235,6 +1235,22 @@ where
             .map(|_| ())
     }
 
+    /// Connect a model input to a specific input port of an existing layer.
+    pub fn connect_model_input_to_port(
+        &mut self,
+        input_idx: usize,
+        target: NodeId,
+        target_port: usize,
+    ) -> anyhow::Result<()> {
+        let input_node_id = self
+            .graph
+            .input_node_id(input_idx)
+            .with_context(|| format!("retrieving node for input {input_idx}"))?;
+        self.graph
+            .add_edge(input_node_id, target, (0, target_port), None)
+            .map(|_| ())
+    }
+
     /// Connect the provided inputs to `target` ports, from 0 up to the number
     /// of provided input IDs.
     // TODO: will be superseded by the coming model builder
@@ -1494,6 +1510,56 @@ where
         self.graph
             .add_edge(output.node_id, new_node, (*output.port, 0), None)?;
         Ok(new_node)
+    }
+
+    /// Create a model output from an existing inner-node output port.
+    pub fn add_output_from_node(
+        &mut self,
+        node_id: NodeId,
+        source_port: usize,
+        output_idx: usize,
+    ) -> anyhow::Result<NodeId> {
+        self.add_output(node_id.output_at(source_port), output_idx)
+    }
+
+    /// Add a layer whose inputs are explicit output ports of existing nodes.
+    pub fn add_layer_from_outputs(
+        &mut self,
+        layer: Layer<N>,
+        inputs: &[(NodeId, usize)],
+    ) -> anyhow::Result<NodeId> {
+        let target = self.graph.add_inner(layer)?;
+        for (target_port, (source, source_port)) in inputs.iter().copied().enumerate() {
+            self.graph
+                .add_edge(source, target, (source_port, target_port), None)?;
+        }
+        Ok(target)
+    }
+
+    /// Add a one-input layer connected to a specific model input.
+    pub fn add_layer_from_model_input(
+        &mut self,
+        layer: Layer<N>,
+        input_idx: usize,
+    ) -> anyhow::Result<NodeId> {
+        let source = self.graph.input_node_id(input_idx)?;
+        let target = self.graph.add_inner(layer)?;
+        self.graph.add_edge(source, target, (0, 0), None)?;
+        Ok(target)
+    }
+
+    /// Add a layer whose input ports are connected to the listed model inputs.
+    pub fn add_layer_from_model_inputs<I>(
+        &mut self,
+        layer: Layer<N>,
+        input_idxs: I,
+    ) -> anyhow::Result<NodeId>
+    where
+        I: IntoIterator<Item = usize>,
+    {
+        let target = self.graph.add_inner(layer)?;
+        self.connect_model_inputs(input_idxs, target)?;
+        Ok(target)
     }
 
     pub fn add_edge<P: Into<Ports>>(

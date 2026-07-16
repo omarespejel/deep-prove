@@ -243,7 +243,7 @@ impl<F: PrimeField> LayerCtx<F> {
     }
 
     pub fn has_proof(&self) -> bool {
-        !matches!(self, Self::Flatten)
+        !matches!(self, Self::Flatten | Self::Reshape(_))
     }
 
     pub fn next_shape_step(&self, last_step: &ShapeStep) -> Result<ShapeStep> {
