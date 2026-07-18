@@ -1,4 +1,8 @@
-use std::{hint::black_box, time::Instant};
+use std::{
+    hint::black_box,
+    io::{self, Write},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use ark_bn254::Bn254;
@@ -56,6 +60,11 @@ impl RouteMode {
 
 fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn emit_json(value: &serde_json::Value) -> Result<()> {
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(value)?)?;
+    Ok(())
 }
 
 fn gen_i8(n: usize, seed: u64) -> Vec<i8> {
@@ -418,43 +427,40 @@ fn main() -> Result<()> {
     verify::<_, Transcript, _>(&verifier_ctx, proof, io)?;
     let verifier_ms = start.elapsed().as_secs_f64() * 1_000.0;
 
-    println!(
-        "{}",
-        serde_json::to_string(&json!({
-            "event": "competitor_harness_row",
-            "system": "deepprove",
-            "lane": "real PCS",
-            "evidence_scope": "external competitor calibration",
-            "profile_scope": "profile-independent",
-            "statement": "route_specific_precombined_selected_plus_shared_apply",
-            "numeric_policy": "int8_inputs_int8_weights_i64_accumulation",
-            "security_profile": "hyperkzg_bn254_default",
-            "tokens": args.tokens,
-            "route_mode": args.route_mode.id(),
-            "d": D,
-            "experts": E,
-            "top_k": K,
-            "shared_experts": SHARED,
-            "selected_experts": SELECTED,
-            "run": args.run,
-            "fixture_sha256": digest,
-            "output_sha256": output_digest,
-            "model_build_ms": round6(model_build_ms),
-            "context_ms": round6(context_ms),
-            "request_specific_setup_ms": round6(request_specific_setup_ms),
-            "inference_ms": round6(inference_ms),
-            "prove_ms": round6(prove_ms),
-            "serialization_ms": round6(serialization_ms),
-            "online_prover_ms": round6(online_prover_ms),
-            "cold_prover_ms": round6(cold_prover_ms),
-            "verifier_ms": round6(verifier_ms),
-            "receipt_bytes": proof_bytes,
-            "receipt_bytes_kind": "rmp_serde_msgpack_named",
-            "native_activated_ms": round6(native_ms),
-            "online_to_native_ratio": round6(online_prover_ms / native_ms),
-            "honest_verified": true,
-            "semantic_comparability": "apply-only with route-specific precombined weights; routing and selected-set correctness are not proved",
-        }))?
-    );
+    emit_json(&json!({
+        "event": "competitor_harness_row",
+        "system": "deepprove",
+        "lane": "real PCS",
+        "evidence_scope": "external competitor calibration",
+        "profile_scope": "profile-independent",
+        "statement": "route_specific_precombined_selected_plus_shared_apply",
+        "numeric_policy": "int8_inputs_int8_weights_i64_accumulation",
+        "security_profile": "hyperkzg_bn254_default",
+        "tokens": args.tokens,
+        "route_mode": args.route_mode.id(),
+        "d": D,
+        "experts": E,
+        "top_k": K,
+        "shared_experts": SHARED,
+        "selected_experts": SELECTED,
+        "run": args.run,
+        "fixture_sha256": digest,
+        "output_sha256": output_digest,
+        "model_build_ms": round6(model_build_ms),
+        "context_ms": round6(context_ms),
+        "request_specific_setup_ms": round6(request_specific_setup_ms),
+        "inference_ms": round6(inference_ms),
+        "prove_ms": round6(prove_ms),
+        "serialization_ms": round6(serialization_ms),
+        "online_prover_ms": round6(online_prover_ms),
+        "cold_prover_ms": round6(cold_prover_ms),
+        "verifier_ms": round6(verifier_ms),
+        "receipt_bytes": proof_bytes,
+        "receipt_bytes_kind": "rmp_serde_msgpack_named",
+        "native_activated_ms": round6(native_ms),
+        "online_to_native_ratio": round6(online_prover_ms / native_ms),
+        "honest_verified": true,
+        "semantic_comparability": "apply-only with route-specific precombined weights; routing and selected-set correctness are not proved",
+    }))?;
     Ok(())
 }
