@@ -1235,19 +1235,31 @@ where
             .map(|_| ())
     }
 
-    /// Connect a model input to a specific input port of an existing layer.
-    pub fn connect_model_input_to_port(
+    /// Connect one model input to one or more ports of an existing layer.
+    ///
+    /// All links are carried by one graph edge. Call this once for each
+    /// model-input/target pair because the graph permits only one edge between
+    /// a given source and target.
+    pub fn connect_model_input_to_ports<I>(
         &mut self,
         input_idx: usize,
         target: NodeId,
-        target_port: usize,
-    ) -> anyhow::Result<()> {
+        target_ports: I,
+    ) -> anyhow::Result<()>
+    where
+        I: IntoIterator<Item = usize>,
+    {
         let input_node_id = self
             .graph
             .input_node_id(input_idx)
             .with_context(|| format!("retrieving node for input {input_idx}"))?;
+        let ports = target_ports
+            .into_iter()
+            .map(|target_port| (0, target_port))
+            .collect::<Vec<_>>();
+        ensure!(!ports.is_empty(), "at least one target port is required");
         self.graph
-            .add_edge(input_node_id, target, (0, target_port), None)
+            .add_edge(input_node_id, target, ports, None)
             .map(|_| ())
     }
 
@@ -1529,9 +1541,15 @@ where
         inputs: &[(NodeId, usize)],
     ) -> anyhow::Result<NodeId> {
         let target = self.graph.add_inner(layer)?;
+        let mut ports_by_source = BTreeMap::<NodeId, Vec<(usize, usize)>>::new();
         for (target_port, (source, source_port)) in inputs.iter().copied().enumerate() {
-            self.graph
-                .add_edge(source, target, (source_port, target_port), None)?;
+            ports_by_source
+                .entry(source)
+                .or_default()
+                .push((source_port, target_port));
+        }
+        for (source, ports) in ports_by_source {
+            self.graph.add_edge(source, target, ports, None)?;
         }
         Ok(target)
     }
@@ -1777,6 +1795,44 @@ pub(crate) mod test {
     const MOD_SELECTOR: usize = 2;
 
     pub type P<'a, 'b> = Prover<'a, 'b, F, T, Pcs>;
+
+    #[test]
+    fn explicit_output_wiring_groups_links_from_the_same_source() -> Result<()> {
+        let mut model = Model::<f32>::new_from_input_shapes(vec![vec![1].into()]);
+        let source = model.graph.input_node_id(0)?;
+        let target = model.add_layer_from_outputs(
+            Layer::Activation(Activation::new_relu()),
+            &[(source, 0), (source, 0)],
+        )?;
+
+        let matching_edges = model
+            .graph
+            .edges()
+            .filter(|(_, edge)| edge.source() == source && edge.target() == target)
+            .collect::<Vec<_>>();
+        assert_eq!(matching_edges.len(), 1);
+        assert_eq!(matching_edges[0].1.feeds().count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn model_input_wiring_groups_multiple_target_ports() -> Result<()> {
+        let mut model = Model::<f32>::new_from_input_shapes(vec![vec![1].into()]);
+        let source = model.graph.input_node_id(0)?;
+        let target = model
+            .graph
+            .add_inner(Layer::Activation(Activation::new_relu()))?;
+        model.connect_model_input_to_ports(0, target, [0, 1])?;
+
+        let matching_edges = model
+            .graph
+            .edges()
+            .filter(|(_, edge)| edge.source() == source && edge.target() == target)
+            .collect::<Vec<_>>();
+        assert_eq!(matching_edges.len(), 1);
+        assert_eq!(matching_edges[0].1.feeds().count(), 2);
+        Ok(())
+    }
 
     impl Model<Element> {
         pub fn random(num_dense_layers: usize) -> Result<(Self, Vec<Tensor<Element>>)> {

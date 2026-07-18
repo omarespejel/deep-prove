@@ -85,6 +85,7 @@ safetensors = "0.6.2"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10.9"
+tempfile.workspace = true
 telemetry = { package = "telemetry", path = "../telemetry", optional = true }
 tenstore = { path = "../tenstore" }
 timed = { workspace = true }
