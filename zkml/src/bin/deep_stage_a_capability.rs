@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -26,6 +29,11 @@ fn ties_even_shift(value: i64, shift: u32) -> i64 {
 
 fn deep_prove_shift(value: i64, shift: u32) -> i64 {
     (value + (1_i64 << (shift - 1))) >> shift
+}
+
+fn emit_json(value: &serde_json::Value) -> Result<()> {
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(value)?)?;
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -57,35 +65,29 @@ fn main() -> Result<()> {
         })
         .collect::<Vec<_>>();
 
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "deep_stage_a_capability",
-            "check": "silu_table_exact_match",
-            "entries": expected.len(),
-            "mismatches": mismatches.len(),
-            "first_mismatches": mismatches.iter().take(8).collect::<Vec<_>>(),
-            "exact_match": mismatches.is_empty(),
-        })
-    );
+    emit_json(&serde_json::json!({
+        "event": "deep_stage_a_capability",
+        "check": "silu_table_exact_match",
+        "entries": expected.len(),
+        "mismatches": mismatches.len(),
+        "first_mismatches": mismatches.iter().take(8).collect::<Vec<_>>(),
+        "exact_match": mismatches.is_empty(),
+    }))?;
 
     for shift in [1_u32, 8, 15] {
         let mismatches = (-65_536_i64..=65_536)
             .filter(|&value| ties_even_shift(value, shift) != deep_prove_shift(value, shift))
             .collect::<Vec<_>>();
-        println!(
-            "{}",
-            serde_json::json!({
-                "event": "deep_stage_a_capability",
-                "check": "requant_rounding_equivalence",
-                "shift": shift,
-                "tested_min": -65_536,
-                "tested_max": 65_536,
-                "mismatches": mismatches.len(),
-                "first_mismatches": mismatches.iter().take(8).collect::<Vec<_>>(),
-                "exact_match": mismatches.is_empty(),
-            })
-        );
+        emit_json(&serde_json::json!({
+            "event": "deep_stage_a_capability",
+            "check": "requant_rounding_equivalence",
+            "shift": shift,
+            "tested_min": -65_536,
+            "tested_max": 65_536,
+            "mismatches": mismatches.len(),
+            "first_mismatches": mismatches.iter().take(8).collect::<Vec<_>>(),
+            "exact_match": mismatches.is_empty(),
+        }))?;
     }
     Ok(())
 }

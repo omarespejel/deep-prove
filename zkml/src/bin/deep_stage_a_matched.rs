@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 
 use std::{
+    fmt::Display,
     hint::black_box,
+    io::{self, Write},
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -38,6 +40,48 @@ use zkml::{
 type F = ark_bn254::Fr;
 type Pcs = HyperKZG<Bn254>;
 type Transcript = Blake3Transcript;
+type EvaluatedOutputs = (Vec<Vec<i64>>, Vec<Vec<i64>>);
+
+#[derive(Debug, PartialEq, Eq)]
+enum VerifierDisposition {
+    Accepted,
+    Rejected(String),
+    Panicked,
+}
+
+fn contain_verifier_call<E: Display>(
+    verify_call: impl FnOnce() -> std::result::Result<(), E>,
+) -> VerifierDisposition {
+    match catch_unwind(AssertUnwindSafe(verify_call)) {
+        Ok(Ok(())) => VerifierDisposition::Accepted,
+        Ok(Err(error)) => VerifierDisposition::Rejected(error.to_string()),
+        Err(_) => VerifierDisposition::Panicked,
+    }
+}
+
+fn run_verifier(
+    verifier_ctx: &VerifierContext<F, Pcs>,
+    proof: Proof<F, Pcs>,
+    io: IO<F>,
+) -> VerifierDisposition {
+    contain_verifier_call(|| verify::<_, Transcript, _>(verifier_ctx, proof, io))
+}
+
+fn verify_checked(
+    verifier_ctx: &VerifierContext<F, Pcs>,
+    proof: Proof<F, Pcs>,
+    io: IO<F>,
+) -> Result<()> {
+    match run_verifier(verifier_ctx, proof, io) {
+        VerifierDisposition::Accepted => Ok(()),
+        VerifierDisposition::Rejected(error) => {
+            anyhow::bail!("DeepProve verifier rejected the proof: {error}")
+        }
+        VerifierDisposition::Panicked => anyhow::bail!(
+            "DeepProve verifier panicked while rejecting malformed proof or public input"
+        ),
+    }
+}
 
 const D: usize = 256;
 const M: usize = 176;
@@ -105,8 +149,24 @@ struct Fixture {
     outputs_q8: Vec<Vec<i64>>,
 }
 
+struct ExpectedPublicIo<'a> {
+    tokens: usize,
+    input: &'a [i64],
+    expanded_input: &'a [i64],
+    selected_gate: &'a [i64],
+    selected_up: &'a [i64],
+    selected_weighted_down: &'a [i64],
+    router: &'a [i64],
+    output: &'a [i64],
+}
+
 fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn emit_json(value: &Value) -> Result<()> {
+    writeln!(io::stdout().lock(), "{}", serde_json::to_string(value)?)?;
+    Ok(())
 }
 
 fn generated_matrix(rows: usize, cols: usize, seed: u64) -> MatrixI8 {
@@ -580,10 +640,7 @@ fn output_sha256(router: &[Vec<i64>], output: &[Vec<i64>]) -> String {
         .collect()
 }
 
-fn evaluate_existing_fixture(
-    fixture: &Fixture,
-    tables: &PublicTables,
-) -> Result<(Vec<Vec<i64>>, Vec<Vec<i64>>)> {
+fn evaluate_existing_fixture(fixture: &Fixture, tables: &PublicTables) -> Result<EvaluatedOutputs> {
     let mut router_outputs = Vec::with_capacity(fixture.inputs.len());
     let mut outputs = Vec::with_capacity(fixture.inputs.len());
     for input in &fixture.inputs {
@@ -716,17 +773,7 @@ fn assert_public_tensor<T: ToField<F>>(
     Ok(())
 }
 
-fn assert_public_io(
-    io: &IO<F>,
-    tokens: usize,
-    input: &[i64],
-    expanded_input: &[i64],
-    selected_gate: &[i64],
-    selected_up: &[i64],
-    selected_weighted_down: &[i64],
-    router: &[i64],
-    output: &[i64],
-) -> Result<()> {
+fn assert_public_io(io: &IO<F>, expected: &ExpectedPublicIo<'_>) -> Result<()> {
     ensure!(
         io.input.len() == 5,
         "DeepProve public IO must contain exactly five inputs"
@@ -735,33 +782,48 @@ fn assert_public_io(
         io.output.len() == 2,
         "DeepProve public IO must contain exactly two outputs"
     );
-    assert_public_tensor(&io.input[0], &[tokens, D], input, "original input")?;
+    assert_public_tensor(
+        &io.input[0],
+        &[expected.tokens, D],
+        expected.input,
+        "original input",
+    )?;
     assert_public_tensor(
         &io.input[1],
-        &[ROUTE_SLOTS * tokens, D],
-        expanded_input,
+        &[ROUTE_SLOTS * expected.tokens, D],
+        expected.expanded_input,
         "verifier-derived route-major input",
     )?;
     assert_public_tensor(
         &io.input[2],
-        &[ROUTE_SLOTS * tokens, D, SHARED_WIDTH],
-        selected_gate,
+        &[ROUTE_SLOTS * expected.tokens, D, SHARED_WIDTH],
+        expected.selected_gate,
         "verifier-derived selected gate weights",
     )?;
     assert_public_tensor(
         &io.input[3],
-        &[ROUTE_SLOTS * tokens, D, SHARED_WIDTH],
-        selected_up,
+        &[ROUTE_SLOTS * expected.tokens, D, SHARED_WIDTH],
+        expected.selected_up,
         "verifier-derived selected up weights",
     )?;
     assert_public_tensor(
         &io.input[4],
-        &[ROUTE_SLOTS * tokens, SHARED_WIDTH, D],
-        selected_weighted_down,
+        &[ROUTE_SLOTS * expected.tokens, SHARED_WIDTH, D],
+        expected.selected_weighted_down,
         "verifier-derived selected weighted-down weights",
     )?;
-    assert_public_tensor(&io.output[0], &[tokens, E], router, "raw router output")?;
-    assert_public_tensor(&io.output[1], &[tokens, D], output, "final MoE output")?;
+    assert_public_tensor(
+        &io.output[0],
+        &[expected.tokens, E],
+        expected.router,
+        "raw router output",
+    )?;
+    assert_public_tensor(
+        &io.output[1],
+        &[expected.tokens, D],
+        expected.output,
+        "final MoE output",
+    )?;
     Ok(())
 }
 
@@ -796,13 +858,11 @@ fn audit_rebound_public_io(
         );
         let rebound_value = tensor.data()[0].to_field() + F::from(1_u64);
         tensor[0] = rebound_value.into();
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            verify::<_, Transcript, _>(verifier_ctx, proof.clone(), rebound)
-        }));
+        let outcome = run_verifier(verifier_ctx, proof.clone(), rebound);
         let (classification, error) = match outcome {
-            Err(_) => ("verifier_panicked", None),
-            Ok(Err(error)) => ("rejected_without_panic", Some(error.to_string())),
-            Ok(Ok(())) => ("rebound_public_value_accepted", None),
+            VerifierDisposition::Panicked => ("rejected_after_contained_panic", None),
+            VerifierDisposition::Rejected(error) => ("rejected_without_panic", Some(error)),
+            VerifierDisposition::Accepted => ("rebound_public_value_accepted", None),
         };
         ensure!(
             classification != "rebound_public_value_accepted",
@@ -825,32 +885,31 @@ fn audit_rebound_public_io(
 fn mutate_first_iop_message(value: &mut Value) -> Result<bool> {
     match value {
         Value::Object(fields) => {
-            if let Some(Value::Array(rounds)) = fields.get_mut("proofs") {
-                if let Some(Value::Object(round)) = rounds.first_mut() {
-                    if let Some(Value::Array(encoded)) = round.get_mut("evaluations") {
-                        let bytes = encoded
-                            .iter()
-                            .map(|byte| {
-                                byte.as_u64()
-                                    .and_then(|value| u8::try_from(value).ok())
-                                    .context("sumcheck evaluation byte is not a u8")
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        let mut evaluations = Vec::<F>::deserialize_compressed(bytes.as_slice())?;
-                        ensure!(
-                            evaluations.len() >= 2,
-                            "sumcheck round has fewer than two evaluations"
-                        );
-                        evaluations[0] += F::from(1_u64);
-                        let mut mutated = Vec::new();
-                        evaluations.serialize_compressed(&mut mutated)?;
-                        *encoded = mutated
-                            .into_iter()
-                            .map(|byte| Value::from(u64::from(byte)))
-                            .collect();
-                        return Ok(true);
-                    }
-                }
+            if let Some(Value::Array(rounds)) = fields.get_mut("proofs")
+                && let Some(Value::Object(round)) = rounds.first_mut()
+                && let Some(Value::Array(encoded)) = round.get_mut("evaluations")
+            {
+                let bytes = encoded
+                    .iter()
+                    .map(|byte| {
+                        byte.as_u64()
+                            .and_then(|value| u8::try_from(value).ok())
+                            .context("sumcheck evaluation byte is not a u8")
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mut evaluations = Vec::<F>::deserialize_compressed(bytes.as_slice())?;
+                ensure!(
+                    evaluations.len() >= 2,
+                    "sumcheck round has fewer than two evaluations"
+                );
+                evaluations[0] += F::from(1_u64);
+                let mut mutated = Vec::new();
+                evaluations.serialize_compressed(&mut mutated)?;
+                *encoded = mutated
+                    .into_iter()
+                    .map(|byte| Value::from(u64::from(byte)))
+                    .collect();
+                return Ok(true);
             }
             for child in fields.values_mut() {
                 if mutate_first_iop_message(child)? {
@@ -919,45 +978,44 @@ fn run_independent_verifier(
     let public_io_binding_start = Instant::now();
     assert_public_io(
         &io,
-        args.tokens,
-        &input_flat,
-        &expanded_input_flat,
-        &selected_gate,
-        &selected_up,
-        &selected_weighted_down,
-        &expected_router,
-        &expected_output,
+        &ExpectedPublicIo {
+            tokens: args.tokens,
+            input: &input_flat,
+            expanded_input: &expanded_input_flat,
+            selected_gate: &selected_gate,
+            selected_up: &selected_up,
+            selected_weighted_down: &selected_weighted_down,
+            router: &expected_router,
+            output: &expected_output,
+        },
     )?;
     let public_io_binding_ms = public_io_binding_start.elapsed().as_secs_f64() * 1_000.0;
 
     let cryptographic_verify_start = Instant::now();
-    verify::<_, Transcript, _>(&verifier_ctx, proof, io)?;
+    verify_checked(&verifier_ctx, proof, io)?;
     let cryptographic_verifier_ms = cryptographic_verify_start.elapsed().as_secs_f64() * 1_000.0;
     let request_specific_setup_ms = route_derivation_ms + selected_materialization_ms;
     let verifier_boundary_ms =
         request_specific_setup_ms + public_io_binding_ms + cryptographic_verifier_ms;
 
-    println!(
-        "{}",
-        serde_json::to_string(&json!({
-            "event": "deep_stage_a_independent_verifier_row",
-            "tokens": args.tokens,
-            "run": args.run,
-            "fixture_sha256": fixture_digest,
-            "output_sha256": output_digest,
-            "table_sha256": tables.sha256,
-            "fixture_validation_ms_excluded": round6(fixture_validation_ms),
-            "bundle_read_ms_excluded": round6(bundle_read_ms),
-            "public_io_binding_ms": round6(public_io_binding_ms),
-            "route_derivation_ms": round6(route_derivation_ms),
-            "selected_materialization_ms": round6(selected_materialization_ms),
-            "request_specific_setup_ms": round6(request_specific_setup_ms),
-            "cryptographic_verifier_ms": round6(cryptographic_verifier_ms),
-            "verifier_boundary_ms": round6(verifier_boundary_ms),
-            "reusable_verifier_context_deserialized": true,
-            "honest_verified": true,
-        }))?
-    );
+    emit_json(&json!({
+        "event": "deep_stage_a_independent_verifier_row",
+        "tokens": args.tokens,
+        "run": args.run,
+        "fixture_sha256": fixture_digest,
+        "output_sha256": output_digest,
+        "table_sha256": tables.sha256,
+        "fixture_validation_ms_excluded": round6(fixture_validation_ms),
+        "bundle_read_ms_excluded": round6(bundle_read_ms),
+        "public_io_binding_ms": round6(public_io_binding_ms),
+        "route_derivation_ms": round6(route_derivation_ms),
+        "selected_materialization_ms": round6(selected_materialization_ms),
+        "request_specific_setup_ms": round6(request_specific_setup_ms),
+        "cryptographic_verifier_ms": round6(cryptographic_verifier_ms),
+        "verifier_boundary_ms": round6(verifier_boundary_ms),
+        "reusable_verifier_context_deserialized": true,
+        "honest_verified": true,
+    }))?;
     Ok(())
 }
 
@@ -1089,14 +1147,16 @@ fn main() -> Result<()> {
     let public_io_binding_start = Instant::now();
     assert_public_io(
         &io,
-        args.tokens,
-        &input_flat,
-        &expanded_input_flat,
-        &selected_gate,
-        &selected_up,
-        &selected_weighted_down,
-        &expected_router,
-        &expected_output,
+        &ExpectedPublicIo {
+            tokens: args.tokens,
+            input: &input_flat,
+            expanded_input: &expanded_input_flat,
+            selected_gate: &selected_gate,
+            selected_up: &selected_up,
+            selected_weighted_down: &selected_weighted_down,
+            router: &expected_router,
+            output: &expected_output,
+        },
     )?;
     let public_io_binding_ms = public_io_binding_start.elapsed().as_secs_f64() * 1_000.0;
     let serialization_start = Instant::now();
@@ -1132,109 +1192,125 @@ fn main() -> Result<()> {
 
     if args.audit_mutated_sumcheck {
         let mutated = proof_with_mutated_sumcheck(&proof)?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            verify::<_, Transcript, _>(&prover_side_verifier_ctx, mutated, io.clone())
-        }));
+        let outcome = run_verifier(&prover_side_verifier_ctx, mutated, io.clone());
         let (classification, error) = match outcome {
-            Err(_) => ("verifier_panicked", None),
-            Ok(Err(error)) => ("rejected_without_panic", Some(error.to_string())),
-            Ok(Ok(())) => ("mutated_proof_accepted", None),
+            VerifierDisposition::Panicked => ("rejected_after_contained_panic", None),
+            VerifierDisposition::Rejected(error) => ("rejected_without_panic", Some(error)),
+            VerifierDisposition::Accepted => ("mutated_proof_accepted", None),
         };
-        println!(
-            "{}",
-            serde_json::to_string(&json!({
-                "event": "deep_stage_a_mutated_sumcheck_probe",
-                "classification": classification,
-                "error": error,
-                "deepprove_commit": "9d1a53e2ef49ffa2c902b8689cd3c58057a4e662",
-            }))?
-        );
+        emit_json(&json!({
+            "event": "deep_stage_a_mutated_sumcheck_probe",
+            "classification": classification,
+            "error": error,
+            "deepprove_commit": "9d1a53e2ef49ffa2c902b8689cd3c58057a4e662",
+        }))?;
         ensure!(
             classification != "mutated_proof_accepted",
             "DeepProve accepted a proof with a mutated sumcheck message"
         );
     }
     if args.audit_rebound_io {
-        println!(
-            "{}",
-            serde_json::to_string(&audit_rebound_public_io(
-                &prover_side_verifier_ctx,
-                &proof,
-                &io,
-            )?)?
-        );
+        emit_json(&audit_rebound_public_io(
+            &prover_side_verifier_ctx,
+            &proof,
+            &io,
+        )?)?;
     }
     let prover_side_verify_start = Instant::now();
-    verify::<_, Transcript, _>(&prover_side_verifier_ctx, proof, io)?;
+    verify_checked(&prover_side_verifier_ctx, proof, io)?;
     let prover_side_verifier_ms = prover_side_verify_start.elapsed().as_secs_f64() * 1_000.0;
 
     let model_setup_ms = model_build_ms + context_ms;
     let request_specific_setup_ms = route_derivation_ms + selected_materialization_ms;
     let online_prover_ms = request_specific_setup_ms + inference_ms + prove_ms + serialization_ms;
-    println!(
-        "{}",
-        serde_json::to_string(&json!({
-            "event": "deep_stage_a_matched_row",
-            "system": "deepprove",
-            "lane": "real PCS",
-            "evidence_scope": "matched_router_to_output_external_baseline",
-            "statement": "raw_router_projection_plus_verifier_derived_public_selected_weights_plus_selected_regular_and_widened_shared_swiglu_plus_down_projection_plus_weighted_output_requant",
-            "numeric_policy": POLICY_ID,
-            "selection_binding": "verifier derives canonical routes, route weights, selected public weight tensors, and route-major expanded input from the fixed model and claimed raw router output before verification",
-            "security_profile": "hyperkzg_bn254_test_setup_benchmark_only",
-            "pcs_setup_scope": "reusable_route_independent_benchmark_test_setup",
-            "route_mode": "variable-v1",
-            "request_specific_context": false,
-            "request_specific_public_operands": true,
-            "expanded_route_slots": ROUTE_SLOTS,
-            "active_route_slots": K + 1,
-            "tokens": args.tokens,
-            "d": D,
-            "m": M,
-            "experts": E,
-            "top_k": K,
-            "shared_factor": SHARED_FACTOR,
-            "shared_width": SHARED_WIDTH,
-            "run": args.run,
-            "fixture_sha256": fixture_digest,
-            "output_sha256": output_digest,
-            "table_sha256": tables.sha256,
-            "fixture_setup_ms": round6(fixture_setup_ms),
-            "route_derivation_ms": round6(route_derivation_ms),
-            "model_build_ms": round6(model_build_ms),
-            "context_ms": round6(context_ms),
-            "model_setup_ms_excluded": round6(model_setup_ms),
-            "verifier_context_bytes_external": verifier_context_bytes,
-            "verifier_context_sha256": verifier_context_sha256,
-            "selected_materialization_ms": round6(selected_materialization_ms),
-            "request_specific_setup_ms": round6(request_specific_setup_ms),
-            "verifier_route_derivation_ms": round6(verifier_route_derivation_ms),
-            "verifier_selected_materialization_ms": round6(verifier_selected_materialization_ms),
-            "verifier_request_setup_ms": round6(verifier_request_setup_ms),
-            "inference_ms": round6(inference_ms),
-            "prove_ms": round6(prove_ms),
-            "serialization_ms": round6(serialization_ms),
-            "online_prover_ms": round6(online_prover_ms),
-            "online_prover_ms_per_token": round6(online_prover_ms / args.tokens as f64),
-            "prover_returned_io_binding_ms": round6(public_io_binding_ms),
-            "public_io_binding_ms": round6(independent_public_io_binding_ms),
-            "verifier_ms": round6(verifier_ms),
-            "verifier_boundary_ms": round6(verifier_boundary_ms),
-            "verifier_process_wall_ms": round6(verifier_process_wall_ms),
-            "prover_side_verifier_ms": round6(prover_side_verifier_ms),
-            "receipt_bytes": proof_bytes,
-            "receipt_bytes_kind": "rmp_serde_msgpack_named",
-            "public_io_bytes": public_io_bytes,
-            "total_transmitted_bytes": total_transmitted_bytes,
-            "total_transmitted_bytes_kind": "rmp_serde_named_tuple_proof_plus_public_io",
-            "public_io_transport_scope": "DeepProve API container; verifier-derived operands may be reconstructed locally instead of transmitted",
-            "native_activated_ms": round6(native_activated_ms),
-            "online_to_native_ratio": round6(online_prover_ms / native_activated_ms),
-            "honest_verified": true,
-            "public_io_independently_bound": true,
-            "independent_verifier_context_deserialized": true,
-            "semantic_comparability": "same deterministic Stage A tensors and public router-to-output semantics; selected weights and route-major inputs are verifier-derived public operands under a reusable route-independent verifier context",
-        }))?
-    );
+    emit_json(&json!({
+        "event": "deep_stage_a_matched_row",
+        "system": "deepprove",
+        "lane": "real PCS",
+        "evidence_scope": "matched_router_to_output_external_baseline",
+        "statement": "raw_router_projection_plus_verifier_derived_public_selected_weights_plus_selected_regular_and_widened_shared_swiglu_plus_down_projection_plus_weighted_output_requant",
+        "numeric_policy": POLICY_ID,
+        "selection_binding": "verifier derives canonical routes, route weights, selected public weight tensors, and route-major expanded input from the fixed model and claimed raw router output before verification",
+        "security_profile": "hyperkzg_bn254_test_setup_benchmark_only",
+        "pcs_setup_scope": "reusable_route_independent_benchmark_test_setup",
+        "route_mode": "variable-v1",
+        "request_specific_context": false,
+        "request_specific_public_operands": true,
+        "expanded_route_slots": ROUTE_SLOTS,
+        "active_route_slots": K + 1,
+        "tokens": args.tokens,
+        "d": D,
+        "m": M,
+        "experts": E,
+        "top_k": K,
+        "shared_factor": SHARED_FACTOR,
+        "shared_width": SHARED_WIDTH,
+        "run": args.run,
+        "fixture_sha256": fixture_digest,
+        "output_sha256": output_digest,
+        "table_sha256": tables.sha256,
+        "fixture_setup_ms": round6(fixture_setup_ms),
+        "route_derivation_ms": round6(route_derivation_ms),
+        "model_build_ms": round6(model_build_ms),
+        "context_ms": round6(context_ms),
+        "model_setup_ms_excluded": round6(model_setup_ms),
+        "verifier_context_bytes_external": verifier_context_bytes,
+        "verifier_context_sha256": verifier_context_sha256,
+        "selected_materialization_ms": round6(selected_materialization_ms),
+        "request_specific_setup_ms": round6(request_specific_setup_ms),
+        "verifier_route_derivation_ms": round6(verifier_route_derivation_ms),
+        "verifier_selected_materialization_ms": round6(verifier_selected_materialization_ms),
+        "verifier_request_setup_ms": round6(verifier_request_setup_ms),
+        "inference_ms": round6(inference_ms),
+        "prove_ms": round6(prove_ms),
+        "serialization_ms": round6(serialization_ms),
+        "online_prover_ms": round6(online_prover_ms),
+        "online_prover_ms_per_token": round6(online_prover_ms / args.tokens as f64),
+        "prover_returned_io_binding_ms": round6(public_io_binding_ms),
+        "public_io_binding_ms": round6(independent_public_io_binding_ms),
+        "verifier_ms": round6(verifier_ms),
+        "verifier_boundary_ms": round6(verifier_boundary_ms),
+        "verifier_process_wall_ms": round6(verifier_process_wall_ms),
+        "prover_side_verifier_ms": round6(prover_side_verifier_ms),
+        "receipt_bytes": proof_bytes,
+        "receipt_bytes_kind": "rmp_serde_msgpack_named",
+        "public_io_bytes": public_io_bytes,
+        "total_transmitted_bytes": total_transmitted_bytes,
+        "total_transmitted_bytes_kind": "rmp_serde_named_tuple_proof_plus_public_io",
+        "public_io_transport_scope": "DeepProve API container; verifier-derived operands may be reconstructed locally instead of transmitted",
+        "native_activated_ms": round6(native_activated_ms),
+        "online_to_native_ratio": round6(online_prover_ms / native_activated_ms),
+        "honest_verified": true,
+        "public_io_independently_bound": true,
+        "independent_verifier_context_deserialized": true,
+        "semantic_comparability": "same deterministic Stage A tensors and public router-to-output semantics; selected weights and route-major inputs are verifier-derived public operands under a reusable route-independent verifier context",
+    }))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VerifierDisposition, contain_verifier_call};
+
+    #[test]
+    fn verifier_boundary_preserves_acceptance_and_rejection() {
+        assert_eq!(
+            contain_verifier_call(|| Ok::<(), &str>(())),
+            VerifierDisposition::Accepted
+        );
+        assert_eq!(
+            contain_verifier_call(|| Err::<(), _>("malformed proof")),
+            VerifierDisposition::Rejected("malformed proof".to_owned())
+        );
+    }
+
+    #[test]
+    fn verifier_boundary_contains_panics() {
+        assert_eq!(
+            contain_verifier_call(|| -> std::result::Result<(), &str> {
+                panic!("malformed verifier input")
+            }),
+            VerifierDisposition::Panicked
+        );
+    }
 }
