@@ -565,7 +565,7 @@ fn build_model(fixture: &Fixture) -> Result<Model<Element>> {
 
     let down = EinSum::<Element>::new("H(bh)@W(bhd)->V(bd)".into(), vec![None], vec![None])?;
     let down = model.add_consecutive_layer(Layer::EinSum(down), Some(hidden))?;
-    model.connect_model_input_to_port(4, down, 1)?;
+    model.connect_model_input_to_ports(4, down, [1])?;
     let aggregate = EinSum::<Element>::new(
         "V(bd)@C(bt)->Y(td)".into(),
         vec![Some(tensor_handle(
@@ -1025,28 +1025,23 @@ fn fresh_verifier_row(
     io: &IO<F>,
     verifier_ctx: &VerifierContext<F, Pcs>,
 ) -> Result<Value> {
-    let bundle_path = std::env::temp_dir().join(format!(
-        "deep-stage-a-verify-{}-{}-{}.msgpack",
-        std::process::id(),
-        args.tokens,
-        args.run
-    ));
+    let bundle_dir = tempfile::Builder::new()
+        .prefix("deep-stage-a-verify-")
+        .tempdir()?;
+    let bundle_path = bundle_dir.path().join("bundle.msgpack");
     std::fs::write(&bundle_path, to_vec_named(&(proof, io, verifier_ctx))?)?;
     let verifier_start = Instant::now();
     let output = Command::new(std::env::current_exe()?)
-        .args([
-            "--tokens",
-            &args.tokens.to_string(),
-            "--run",
-            &args.run.to_string(),
-            "--stage-a-table",
-            &args.stage_a_table.display().to_string(),
-            "--verify-bundle",
-            &bundle_path.display().to_string(),
-        ])
+        .arg("--tokens")
+        .arg(args.tokens.to_string())
+        .arg("--run")
+        .arg(args.run.to_string())
+        .arg("--stage-a-table")
+        .arg(&args.stage_a_table)
+        .arg("--verify-bundle")
+        .arg(&bundle_path)
         .output();
     let verifier_process_wall_ms = verifier_start.elapsed().as_secs_f64() * 1_000.0;
-    let _ = std::fs::remove_file(&bundle_path);
     let output = output.context("failed to launch the independent verifier process")?;
     ensure!(
         output.status.success(),
