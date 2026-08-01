@@ -51,8 +51,11 @@ reviews:
     - Cargo.lock
     - rust-toolchain.toml
     - "**/Cargo.toml"
+    - "**/build.rs"
     - "**/src/**"
     - "**/tests/**"
+    - "**/benches/**"
+    - "**/examples/**"
     - "!target/**"
     - "!model_cache/**"
     - "!**/model_cache/**"
@@ -74,6 +77,21 @@ reviews:
         message arities are validated before allocation, indexing, or verifier
         state transitions. Require a negative end-to-end regression for each
         accepted malformed-proof fix.
+    - path: "**/build.rs"
+      instructions: |
+        Review build-time commands and environment reads for reproducibility,
+        injection risk, unintended network access, and failures hidden from
+        Cargo. Flag new dependency installation or execution of untrusted input.
+    - path: "**/benches/**/*.rs"
+      instructions: |
+        Check benchmark boundaries, deterministic setup, and whether errors or
+        verifier failures are accidentally converted into successful timing
+        samples. Do not treat benchmark assertions as regression coverage.
+    - path: "**/examples/**/*.rs"
+      instructions: |
+        Examples may become integration templates. Flag unsafe verifier error
+        handling, prover-supplied security settings, and examples that imply a
+        stronger verification or performance guarantee than the API provides.
     - path: "Cargo.toml"
       instructions: |
         Review dependency source, branch, revision, and feature changes for
