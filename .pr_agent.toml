@@ -1,0 +1,25 @@
+[github_app]
+pr_commands = [
+  "/agentic_describe",
+  "/agentic_review"
+]
+
+[review_agent]
+comments_location_policy = "both"
+inline_comments_severity_threshold = 2
+issues_user_guidelines = """
+Review this as security-sensitive proof-system integration code. Treat every
+serialized proof and every proof-derived dimension as untrusted. Prioritize
+typed error propagation, transcript compatibility for valid proofs, exact
+length and round validation, bounded work before validation, and deterministic
+negative tests. Apply the repository's REVIEW.md instructions. Do not spend
+review effort on style unless it hides a verifier correctness or availability
+problem.
+"""
+compliance_user_guidelines = """
+Public verification paths must return errors rather than panic on malformed
+proofs. Validate proof-controlled lengths and dimensions before indexing,
+allocation, transcript mutation, or exponential work. Do not use catch_unwind
+as the production fix. Changes to cryptographic dependency revisions must be
+intentional, minimal, and covered by an end-to-end malformed-proof regression.
+"""

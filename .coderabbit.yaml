@@ -1,0 +1,101 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+early_access: false
+tone_instructions: |
+  Review as security-sensitive Rust proof-system integration code. Prioritize
+  verifier correctness, malformed-proof handling, transcript compatibility,
+  dependency pinning, and deterministic regression coverage. Keep findings
+  concise, concrete, and limited to changed behavior.
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  review_details: true
+  changed_files_summary: true
+  poem: false
+  review_status: true
+  commit_status: true
+  fail_commit_status: true
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  enable_prompt_for_ai_agents: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    drafts: false
+    base_branches:
+      - "^review-base/.*$"
+    labels: []
+    ignore_title_keywords:
+      - WIP
+      - DO NOT MERGE
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "coderabbitai[bot]"
+      - qodo-code-review
+  path_filters:
+    - .coderabbit.yaml
+    - .pr_agent.toml
+    - REVIEW.md
+    - .github/**
+    - Cargo.toml
+    - Cargo.lock
+    - rust-toolchain.toml
+    - "**/Cargo.toml"
+    - "**/src/**"
+    - "**/tests/**"
+    - "!target/**"
+    - "!model_cache/**"
+    - "!**/model_cache/**"
+    - "!**/*.safetensors"
+    - "!**/*.gguf"
+  path_instructions:
+    - path: "**/src/**/*.rs"
+      instructions: |
+        Treat serialized proofs, proof dimensions, round counts, evaluation
+        vectors, and transcript inputs as hostile. Flag proof-controlled
+        panics, unchecked indexing, silent iterator truncation, expensive work
+        before arity validation, partial transcript mutation on rejected data,
+        and changes that alter the transcript for valid proofs. Prefer typed
+        errors and narrow propagation over catch_unwind or broad refactors.
+    - path: "zkml/src/iop/**/*.rs"
+      instructions: |
+        Check that malformed subproof errors propagate through the public
+        verification boundary without panic. Confirm that claim dimensions and
+        message arities are validated before allocation, indexing, or verifier
+        state transitions. Require a negative end-to-end regression for each
+        accepted malformed-proof fix.
+    - path: "Cargo.toml"
+      instructions: |
+        Review dependency source, branch, revision, and feature changes for
+        intentionality. Flag unpinned cryptographic dependencies or revisions
+        that do not contain the corresponding integration changes.
+    - path: "Cargo.lock"
+      instructions: |
+        Flag unrelated dependency drift and verify that git dependency commits
+        match the manifest and the PR's stated compatibility target.
+    - path: ".github/**"
+      instructions: |
+        Do not accept CI that hides verifier panics, permits tests to pass after
+        aborting early, or omits focused malformed-proof regressions.
+    - path: ".coderabbit.yaml"
+      instructions: |
+        Check this file against the current CodeRabbit v2 schema. Keep fork-only
+        review bases enabled and avoid rules unrelated to this repository.
+    - path: "REVIEW.md"
+      instructions: |
+        Keep Qodo guidance specific to verifier behavior, stable enough for
+        repeated use, and free of generic style rules already enforced by Rust
+        tooling.
+
+chat:
+  auto_reply: false
